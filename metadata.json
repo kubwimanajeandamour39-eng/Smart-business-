@@ -1,0 +1,6 @@
+{
+  "name": "SMART BUSINESS",
+  "description": "Multi-Tenant Business Management, Inventory, POS and Restaurant Management System.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
