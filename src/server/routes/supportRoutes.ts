@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Router } from 'express';
-import { getDb } from '../db.ts';
+import { getDb, getUploadsDir } from '../db.ts';
 import { requireAuth, type AuthedRequest } from '../tenant.ts';
 
 export const OFFICIAL_SUPPORT_INFO = {
@@ -11,7 +11,7 @@ export const OFFICIAL_SUPPORT_INFO = {
   phone: '0791790128',
 } as const;
 
-const SUPPORT_UPLOADS_DIR = path.resolve(process.cwd(), 'uploads', 'support');
+const SUPPORT_UPLOADS_DIR = path.resolve(getUploadsDir(), 'support');
 
 function saveSupportScreenshot(userId: string, dataUrl: string): string {
   if (!dataUrl) return '';

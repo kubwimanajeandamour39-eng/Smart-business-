@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../server.ts';
+import { createNetlifyApiHandler } from '../netlify/functions/api.ts';
 import { createDatabase } from '../src/server/db.ts';
 
 async function api(baseUrl: string, pathUrl: string, opts: { method?: string; token?: string; body?: unknown } = {}) {
@@ -475,6 +476,112 @@ async function runTests() {
     assert.equal(crossTicketRead.status, 403);
     const ticketsB = await api(baseUrl, '/api/support/tickets', { token: tokenB });
     assert.equal(ticketsB.data.tickets.length, 0);
+
+    console.log('10. Testing Netlify serverless function routing for register, login, /me, and password recovery...');
+    process.env.ALLOWED_ORIGINS = 'https://smartbusiness.netlify.app';
+    const netlifyHandler = createNetlifyApiHandler(db);
+    const invokeFn = async (
+      fnPath: string,
+      opts: { method?: string; token?: string; body?: unknown; origin?: string } = {}
+    ) => {
+      const res: any = await netlifyHandler(
+        {
+          httpMethod: opts.method ?? 'GET',
+          path: fnPath,
+          rawUrl: `https://smartbusiness.netlify.app${fnPath}`,
+          headers: {
+            host: 'smartbusiness.netlify.app',
+            'x-forwarded-proto': 'https',
+            'x-requested-with': 'SmartBusinessApp',
+            ...(opts.origin ? { origin: opts.origin } : {}),
+            ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}),
+            ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+          },
+          queryStringParameters: {},
+          body: opts.body !== undefined ? JSON.stringify(opts.body) : null,
+          isBase64Encoded: false,
+        },
+        {}
+      );
+      return {
+        status: res.statusCode,
+        headers: res.headers || {},
+        data: res.body ? JSON.parse(res.body) : {},
+      };
+    };
+
+    const fnHealth = await invokeFn('/.netlify/functions/api/health', {
+      origin: 'https://smartbusiness.netlify.app',
+    });
+    assert.equal(fnHealth.status, 200);
+    assert.equal(fnHealth.data.ok, true);
+    assert.equal(fnHealth.headers['access-control-allow-origin'], 'https://smartbusiness.netlify.app');
+
+    // Unrecognized origin must not receive CORS allow header
+    const fnBadOrigin = await invokeFn('/.netlify/functions/api/health', {
+      origin: 'https://evil.example.com',
+    });
+    assert.equal(fnBadOrigin.headers['access-control-allow-origin'], undefined);
+
+    // Registration via Netlify /api/* redirect path
+    const fnReg = await invokeFn('/.netlify/functions/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: 'Netlify Test User',
+        email: 'netlify-user@business.rw',
+        phone: '+250788444444',
+        password: 'initialPassword1',
+      },
+    });
+    assert.equal(fnReg.status, 201);
+    assert.ok(fnReg.data.token);
+
+    const fnVerify = await invokeFn('/.netlify/functions/api/auth/verify-email', {
+      method: 'POST',
+      body: { token: fnReg.data.verificationToken },
+    });
+    assert.equal(fnVerify.status, 200);
+    assert.equal(fnVerify.data.verified, true);
+
+    const fnLogin = await invokeFn('/.netlify/functions/api/auth/login', {
+      method: 'POST',
+      body: { email: 'netlify-user@business.rw', password: 'initialPassword1' },
+    });
+    assert.equal(fnLogin.status, 200);
+    assert.ok(fnLogin.data.token);
+
+    const fnMe = await invokeFn('/.netlify/functions/api/auth/me', {
+      token: fnLogin.data.token,
+    });
+    assert.equal(fnMe.status, 200);
+    assert.equal(fnMe.data.user.email, 'netlify-user@business.rw');
+    assert.equal(fnMe.data.user.emailVerified, true);
+
+    // Password recovery flow through Netlify function
+    const fnForgot = await invokeFn('/.netlify/functions/api/auth/forgot-password', {
+      method: 'POST',
+      body: { email: 'netlify-user@business.rw' },
+    });
+    assert.equal(fnForgot.status, 200);
+    assert.ok(fnForgot.data.resetToken);
+
+    const fnReset = await invokeFn('/.netlify/functions/api/auth/reset-password', {
+      method: 'POST',
+      body: { token: fnForgot.data.resetToken, newPassword: 'updatedPassword2' },
+    });
+    assert.equal(fnReset.status, 200);
+    assert.equal(fnReset.data.reset, true);
+
+    const fnLoginUpdated = await invokeFn('/.netlify/functions/api/auth/login', {
+      method: 'POST',
+      body: { email: 'netlify-user@business.rw', password: 'updatedPassword2' },
+    });
+    assert.equal(fnLoginUpdated.status, 200);
+
+    // Unmatched API route returns JSON 404 (not HTML)
+    const fnMissing = await invokeFn('/.netlify/functions/api/non-existent-route');
+    assert.equal(fnMissing.status, 404);
+    assert.equal(fnMissing.data.error, 'API endpoint not found');
 
     console.log('ALL SECURITY, TENANT ISOLATION, FEFO, CAPITAL, SALES, SUPPORT & ACCOUNTING TESTS PASSED!');
   } finally {

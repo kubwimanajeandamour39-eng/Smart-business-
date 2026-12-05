@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Router } from 'express';
-import { getDb, withTransaction } from '../db.ts';
+import { getDb, getUploadsDir, withTransaction } from '../db.ts';
 import { recordAuditLog, requireAuth, requireBusinessAccess, type AuthedRequest } from '../tenant.ts';
 
-const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+const UPLOADS_DIR = getUploadsDir();
 
 function saveSafeImageDataUrl(businessId: string, dataUrl: string): string {
   if (!dataUrl) return '';

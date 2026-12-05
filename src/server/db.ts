@@ -1,4 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -74,8 +76,33 @@ export const ROLE_PERMISSION_DEFAULTS: Record<string, string[]> = {
 
 let dbInstance: DatabaseSync | null = null;
 
+export function isServerlessRuntime(): boolean {
+  return Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+}
+
+export function getDefaultDbPath(): string {
+  if (process.env.SQLITE_DB_PATH) {
+    return path.resolve(process.env.SQLITE_DB_PATH);
+  }
+  if (isServerlessRuntime()) {
+    return path.join(os.tmpdir(), 'smart_business.db');
+  }
+  return path.resolve(process.cwd(), 'smart_business.db');
+}
+
+export function getUploadsDir(): string {
+  if (process.env.UPLOADS_DIR) {
+    return path.resolve(process.env.UPLOADS_DIR);
+  }
+  if (isServerlessRuntime()) {
+    return path.join(os.tmpdir(), 'smart-business-uploads');
+  }
+  return path.resolve(process.cwd(), 'uploads');
+}
+
 export function createDatabase(dbPath?: string): DatabaseSync {
-  const targetPath = dbPath ?? path.resolve(process.cwd(), 'smart_business.db');
+  const targetPath = dbPath ?? getDefaultDbPath();
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   const db = new DatabaseSync(targetPath);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
