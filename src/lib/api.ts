@@ -67,7 +67,7 @@ export async function apiRequest<T = any>(
 
   if (url.startsWith('/api') && !contentType.includes('application/json')) {
     const err: any = new Error(
-      'API endpoint returned HTML instead of JSON. Check Netlify API routing or VITE_API_BASE_URL.'
+      'API endpoint returned HTML instead of JSON. Check backend routing or VITE_API_BASE_URL.'
     );
     err.status = 502;
     throw err;

@@ -42,7 +42,7 @@ export function createApp(customDb?: DatabaseSync) {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Strict origin-checked CORS for split Netlify frontend + Express backend deployments
+  // Strict origin-checked CORS for multi-origin deployments
   app.use((req, res, next) => {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
     if (origin) {

@@ -3,8 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { createApp } from '../server.ts';
-import { createNetlifyApiHandler } from '../netlify/functions/api.ts';
+import { createApp } from '../src/server/app.ts';
 import { createDatabase } from '../src/server/db.ts';
 
 async function api(baseUrl: string, pathUrl: string, opts: { method?: string; token?: string; body?: unknown } = {}) {
@@ -33,6 +32,10 @@ async function runTests() {
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
 
+  const prevAppUrl = process.env.APP_URL;
+  const prevAllowedOrigins = process.env.ALLOWED_ORIGINS;
+  delete process.env.APP_URL;
+
   try {
     console.log('1. Testing owner registration, email verification, and unique business slug generation...');
     const regA = await api(baseUrl, '/api/auth/register', {
@@ -54,7 +57,7 @@ async function runTests() {
     });
     assert.equal(bizA1.status, 201);
     assert.equal(bizA1.data.business.slug, 'jean-shop');
-    assert.equal(bizA1.data.business.business_url, 'https://smartbusiness.netlify.app/b/jean-shop');
+    assert.equal(bizA1.data.business.business_url, `${baseUrl}/b/jean-shop`);
 
     // Duplicate slug prevention
     const bizA2 = await api(baseUrl, '/api/businesses', {
@@ -168,21 +171,22 @@ async function runTests() {
     });
     const milkId = milkRes.data.product.id;
 
-    // Two separate batches + one expired batch
+    const isoOffsetDays = (days: number) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+    // Two separate non-expired batches + one expired batch
     await api(baseUrl, '/api/businesses/jean-shop/batches', {
       method: 'POST',
       token: tokenA,
-      body: { productId: milkId, quantity: 10, batchNumber: 'B-EARLIER', dateReceived: '2026-12-04', expirationDate: '2026-12-10', purchasePrice: 4000 },
+      body: { productId: milkId, quantity: 10, batchNumber: 'B-EARLIER', dateReceived: isoOffsetDays(-2), expirationDate: isoOffsetDays(10), purchasePrice: 4000 },
     });
     await api(baseUrl, '/api/businesses/jean-shop/batches', {
       method: 'POST',
       token: tokenA,
-      body: { productId: milkId, quantity: 15, batchNumber: 'B-LATER', dateReceived: '2026-12-05', expirationDate: '2027-01-20', purchasePrice: 4200 },
+      body: { productId: milkId, quantity: 15, batchNumber: 'B-LATER', dateReceived: isoOffsetDays(-1), expirationDate: isoOffsetDays(45), purchasePrice: 4200 },
     });
     await api(baseUrl, '/api/businesses/jean-shop/batches', {
       method: 'POST',
       token: tokenA,
-      body: { productId: milkId, quantity: 5, batchNumber: 'B-EXPIRED', dateReceived: '2025-01-01', expirationDate: '2025-01-10', purchasePrice: 3500 },
+      body: { productId: milkId, quantity: 5, batchNumber: 'B-EXPIRED', dateReceived: isoOffsetDays(-365), expirationDate: isoOffsetDays(-30), purchasePrice: 3500 },
     });
 
     // Sell 12 units of Milk -> must take 10 from B-EARLIER and 2 from B-LATER, ignoring B-EXPIRED
@@ -477,114 +481,118 @@ async function runTests() {
     const ticketsB = await api(baseUrl, '/api/support/tickets', { token: tokenB });
     assert.equal(ticketsB.data.tickets.length, 0);
 
-    console.log('10. Testing Netlify serverless function routing for register, login, /me, and password recovery...');
-    process.env.ALLOWED_ORIGINS = 'https://smartbusiness.netlify.app';
-    const netlifyHandler = createNetlifyApiHandler(db);
-    const invokeFn = async (
-      fnPath: string,
+    console.log('10. Testing Express hosting CORS, register, login, /me, password recovery, and JSON 404 handling...');
+    process.env.ALLOWED_ORIGINS = 'https://app.example.com';
+
+    const fetchWithOrigin = async (
+      apiPath: string,
       opts: { method?: string; token?: string; body?: unknown; origin?: string } = {}
     ) => {
-      const res: any = await netlifyHandler(
-        {
-          httpMethod: opts.method ?? 'GET',
-          path: fnPath,
-          rawUrl: `https://smartbusiness.netlify.app${fnPath}`,
-          headers: {
-            host: 'smartbusiness.netlify.app',
-            'x-forwarded-proto': 'https',
-            'x-requested-with': 'SmartBusinessApp',
-            ...(opts.origin ? { origin: opts.origin } : {}),
-            ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}),
-            ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
-          },
-          queryStringParameters: {},
-          body: opts.body !== undefined ? JSON.stringify(opts.body) : null,
-          isBase64Encoded: false,
+      const res = await fetch(`${baseUrl}${apiPath}`, {
+        method: opts.method ?? 'GET',
+        headers: {
+          'X-Requested-With': 'SmartBusinessApp',
+          ...(opts.origin ? { Origin: opts.origin } : {}),
+          ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
         },
-        {}
-      );
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      });
+      const data = await res.json().catch(() => ({}));
       return {
-        status: res.statusCode,
-        headers: res.headers || {},
-        data: res.body ? JSON.parse(res.body) : {},
+        status: res.status,
+        allowOrigin: res.headers.get('access-control-allow-origin'),
+        contentType: res.headers.get('content-type') || '',
+        data,
       };
     };
 
-    const fnHealth = await invokeFn('/.netlify/functions/api/health', {
-      origin: 'https://smartbusiness.netlify.app',
+    const healthAllowed = await fetchWithOrigin('/api/health', {
+      origin: 'https://app.example.com',
     });
-    assert.equal(fnHealth.status, 200);
-    assert.equal(fnHealth.data.ok, true);
-    assert.equal(fnHealth.headers['access-control-allow-origin'], 'https://smartbusiness.netlify.app');
+    assert.equal(healthAllowed.status, 200);
+    assert.equal(healthAllowed.data.ok, true);
+    assert.equal(healthAllowed.allowOrigin, 'https://app.example.com');
 
     // Unrecognized origin must not receive CORS allow header
-    const fnBadOrigin = await invokeFn('/.netlify/functions/api/health', {
+    const healthBlocked = await fetchWithOrigin('/api/health', {
       origin: 'https://evil.example.com',
     });
-    assert.equal(fnBadOrigin.headers['access-control-allow-origin'], undefined);
+    assert.equal(healthBlocked.allowOrigin, null);
 
-    // Registration via Netlify /api/* redirect path
-    const fnReg = await invokeFn('/.netlify/functions/api/auth/register', {
+    // Registration, verification, login, /me
+    const hostReg = await fetchWithOrigin('/api/auth/register', {
       method: 'POST',
       body: {
-        fullName: 'Netlify Test User',
-        email: 'netlify-user@business.rw',
+        fullName: 'Hosted Test User',
+        email: 'hosted-user@business.rw',
         phone: '+250788444444',
         password: 'initialPassword1',
       },
     });
-    assert.equal(fnReg.status, 201);
-    assert.ok(fnReg.data.token);
+    assert.equal(hostReg.status, 201);
+    assert.ok(hostReg.data.token);
 
-    const fnVerify = await invokeFn('/.netlify/functions/api/auth/verify-email', {
+    const hostVerify = await fetchWithOrigin('/api/auth/verify-email', {
       method: 'POST',
-      body: { token: fnReg.data.verificationToken },
+      body: { token: hostReg.data.verificationToken },
     });
-    assert.equal(fnVerify.status, 200);
-    assert.equal(fnVerify.data.verified, true);
+    assert.equal(hostVerify.status, 200);
+    assert.equal(hostVerify.data.verified, true);
 
-    const fnLogin = await invokeFn('/.netlify/functions/api/auth/login', {
+    const hostLogin = await fetchWithOrigin('/api/auth/login', {
       method: 'POST',
-      body: { email: 'netlify-user@business.rw', password: 'initialPassword1' },
+      body: { email: 'hosted-user@business.rw', password: 'initialPassword1' },
     });
-    assert.equal(fnLogin.status, 200);
-    assert.ok(fnLogin.data.token);
+    assert.equal(hostLogin.status, 200);
+    assert.ok(hostLogin.data.token);
 
-    const fnMe = await invokeFn('/.netlify/functions/api/auth/me', {
-      token: fnLogin.data.token,
+    const hostMe = await fetchWithOrigin('/api/auth/me', {
+      token: hostLogin.data.token,
     });
-    assert.equal(fnMe.status, 200);
-    assert.equal(fnMe.data.user.email, 'netlify-user@business.rw');
-    assert.equal(fnMe.data.user.emailVerified, true);
+    assert.equal(hostMe.status, 200);
+    assert.equal(hostMe.data.user.email, 'hosted-user@business.rw');
+    assert.equal(hostMe.data.user.emailVerified, true);
 
-    // Password recovery flow through Netlify function
-    const fnForgot = await invokeFn('/.netlify/functions/api/auth/forgot-password', {
+    // Password recovery flow
+    const hostForgot = await fetchWithOrigin('/api/auth/forgot-password', {
       method: 'POST',
-      body: { email: 'netlify-user@business.rw' },
+      body: { email: 'hosted-user@business.rw' },
     });
-    assert.equal(fnForgot.status, 200);
-    assert.ok(fnForgot.data.resetToken);
+    assert.equal(hostForgot.status, 200);
+    assert.ok(hostForgot.data.resetToken);
 
-    const fnReset = await invokeFn('/.netlify/functions/api/auth/reset-password', {
+    const hostReset = await fetchWithOrigin('/api/auth/reset-password', {
       method: 'POST',
-      body: { token: fnForgot.data.resetToken, newPassword: 'updatedPassword2' },
+      body: { token: hostForgot.data.resetToken, newPassword: 'updatedPassword2' },
     });
-    assert.equal(fnReset.status, 200);
-    assert.equal(fnReset.data.reset, true);
+    assert.equal(hostReset.status, 200);
+    assert.equal(hostReset.data.reset, true);
 
-    const fnLoginUpdated = await invokeFn('/.netlify/functions/api/auth/login', {
+    const hostLoginUpdated = await fetchWithOrigin('/api/auth/login', {
       method: 'POST',
-      body: { email: 'netlify-user@business.rw', password: 'updatedPassword2' },
+      body: { email: 'hosted-user@business.rw', password: 'updatedPassword2' },
     });
-    assert.equal(fnLoginUpdated.status, 200);
+    assert.equal(hostLoginUpdated.status, 200);
 
     // Unmatched API route returns JSON 404 (not HTML)
-    const fnMissing = await invokeFn('/.netlify/functions/api/non-existent-route');
-    assert.equal(fnMissing.status, 404);
-    assert.equal(fnMissing.data.error, 'API endpoint not found');
+    const missingApi = await fetchWithOrigin('/api/non-existent-route');
+    assert.equal(missingApi.status, 404);
+    assert.ok(missingApi.contentType.includes('application/json'));
+    assert.equal(missingApi.data.error, 'API endpoint not found');
 
     console.log('ALL SECURITY, TENANT ISOLATION, FEFO, CAPITAL, SALES, SUPPORT & ACCOUNTING TESTS PASSED!');
   } finally {
+    if (prevAppUrl === undefined) {
+      delete process.env.APP_URL;
+    } else {
+      process.env.APP_URL = prevAppUrl;
+    }
+    if (prevAllowedOrigins === undefined) {
+      delete process.env.ALLOWED_ORIGINS;
+    } else {
+      process.env.ALLOWED_ORIGINS = prevAllowedOrigins;
+    }
     server.close();
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

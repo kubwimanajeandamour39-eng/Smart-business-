@@ -13,7 +13,18 @@ import {
   type AuthedRequest,
 } from '../tenant.ts';
 
-const PUBLIC_BASE_URL = 'https://smartbusiness.netlify.app/b/';
+function resolvePublicBusinessUrl(req: AuthedRequest, slug: string): string {
+  const configuredAppUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (configuredAppUrl && configuredAppUrl !== 'MY_APP_URL') {
+    return `${configuredAppUrl}/b/${slug}`;
+  }
+  const host = (req.headers['x-forwarded-host'] as string) || req.get('host');
+  if (host) {
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
+    return `${proto}://${host}/b/${slug}`;
+  }
+  return `/b/${slug}`;
+}
 
 export function createBusinessRouter(): Router {
   const router = Router();
@@ -47,7 +58,7 @@ export function createBusinessRouter(): Router {
     const excludeId = String(req.query.excludeBusinessId || '');
     const existing = db.prepare('SELECT id FROM businesses WHERE slug = ?').get(slug);
     const available = !existing || (excludeId !== '' && existing.id === excludeId);
-    return res.json({ slug, available, url: `${PUBLIC_BASE_URL}${slug}` });
+    return res.json({ slug, available, url: resolvePublicBusinessUrl(req, slug) });
   });
 
   // Create Business Workspace
@@ -77,7 +88,7 @@ export function createBusinessRouter(): Router {
         ? generateUniqueSlug(db, requestedSlug)
         : requestedSlug
       : generateUniqueSlug(db, name);
-    const businessUrl = `${PUBLIC_BASE_URL}${slug}`;
+    const businessUrl = resolvePublicBusinessUrl(req, slug);
     const businessId = randomUUID();
 
     withTransaction(db, () => {
@@ -475,7 +486,7 @@ export function createBusinessRouter(): Router {
       }
       newSlug = candidate;
     }
-    const newUrl = `${PUBLIC_BASE_URL}${newSlug}`;
+    const newUrl = resolvePublicBusinessUrl(req, newSlug);
 
     withTransaction(db, () => {
       db.prepare(
